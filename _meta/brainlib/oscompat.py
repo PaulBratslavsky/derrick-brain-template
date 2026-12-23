@@ -106,6 +106,13 @@ def _writable_then_retry(func, path, _exc) -> None:
     func(path)
 
 
+def write_text(path, text: str) -> None:
+    """Write `text` as UTF-8 with the line endings it has. `Path.write_text` turns every newline into CRLF on
+    Windows, which git then reports as a change to a file nobody edited."""
+    with open(str(path), "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+
+
 def rmtree(path: str, ignore_errors: bool = False) -> None:
     """`shutil.rmtree`, which on Windows also removes read-only files: git writes its objects read-only, and
     Windows refuses to delete a read-only file where POSIX asks only about the folder."""

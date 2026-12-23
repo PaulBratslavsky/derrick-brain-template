@@ -6,6 +6,7 @@
 - What Windows answers differently is in one file, `_meta/brainlib/oscompat.py`: the skill gate keeps its state in a real folder inside the user's own temp folder (Windows has no user id and no 0700), `.env` is not asked for mode 600, folders that hold read-only git files are removed, `secret run` runs the command and waits for it, and `env-sync --open` opens Notepad.
 - New brains get a `.gitattributes` that keeps one line ending everywhere: Git for Windows otherwise checks files out with Windows endings, which stops `_meta/brain` and makes `doctor` report every template file as edited. `new`, `init` and `adopt` default `scripts.python` to `py` on Windows.
 - Mods on Windows need Developer Mode: a mod is reached through a link, and Windows lets an ordinary account make one only then. `mods ready` says whether this account may, `mods link` says what to do in place of failing, and `brain-setup` walks the person through the switch (or lets them skip it) from its new `references/windows.md`.
+- The files the harness writes (`_meta/MANIFEST.sha256`, a new inbox, the hook's staging copies, the guides' list) keep one line ending on Windows too.
 - Existing brains on Windows: add the two lines of `_meta/skeleton/gitattributes` as `.gitattributes`, set `git config core.autocrlf false`, and check the files out again.
 
 ## 0.4.3 — 2026-12-22

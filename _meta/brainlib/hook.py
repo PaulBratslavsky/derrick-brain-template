@@ -542,7 +542,7 @@ class _Lab:
     def write(self, rel: str, text: str) -> None:
         target = self.root / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8")
+        oscompat.write_text(target, text)
 
     def stage(self, rel: str, text: str) -> None:
         self.write(rel, text)

@@ -56,6 +56,9 @@ class SmokeTest(TempDirCase):
         brain = self.make_brain()
         doctor = self.run_brain(brain, "doctor")
         self.assertEqual(doctor.returncode, 0, doctor.stdout + doctor.stderr)
+        # What the harness writes keeps one line ending on every system, or git reports files nobody edited.
+        for written in ("_meta/MANIFEST.sha256", "brain.json", ".claude/settings.json", "CLAUDE.md"):
+            self.assertNotIn(b"\r", (brain / written).read_bytes(), written)
         shipped = skill_names(TEMPLATE_ROOT, "brain-")
         self.assertTrue(shipped)
         self.assertEqual(skill_names(brain, "brain-"), shipped)

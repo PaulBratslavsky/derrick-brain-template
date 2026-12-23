@@ -521,11 +521,11 @@ def _list_kept_guides(target: Path, raw: dict) -> None:
     online = f" The latest are online at {source}." if source else ""
     index = target / "docs" / "README.md"
     text = index.read_text(encoding="utf-8")
-    index.write_text(text.rstrip("\n") + "\n\nKept from the template at setup, until you ask Claude to remove them:\n\n"
-                     "- `guides/`: the template's guides: setting up, the four shapes of brain, things to say."
-                     f"{online}\n- `images/`: the guides' pictures\n"
-                     "- `reference/`: how the harness works: commands, the gate, the guard, updates\n",
-                     encoding="utf-8")
+    kept = ("\n\nKept from the template at setup, until you ask Claude to remove them:\n\n"
+            "- `guides/`: the template's guides: setting up, the four shapes of brain, things to say."
+            f"{online}\n- `images/`: the guides' pictures\n"
+            "- `reference/`: how the harness works: commands, the gate, the guard, updates\n")
+    oscompat.write_text(index, text.rstrip("\n") + kept)
 
 
 def _git_detail(exc: gitutil.GitError) -> str:
