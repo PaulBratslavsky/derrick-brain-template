@@ -5,6 +5,7 @@ text that matched, so a refused commit does not copy a secret into a terminal or
 """
 from __future__ import annotations
 
+import codecs
 import hashlib
 import json
 import os
@@ -23,7 +24,7 @@ from .report import BLOCK, BROKEN, OK, Finding, emit, exit_code
 SHIM_MARKER = "# brain-template pre-commit shim"
 SHIM = f'#!/bin/sh\n{SHIM_MARKER}\nexec "$(git rev-parse --show-toplevel)/_meta/brain" hook pre-commit\n'
 
-# (rule, pattern), tried on every line of every staged text file.
+# (rule, pattern), tried on every line of every staged text file (`_BINARY_PATTERNS` on a binary one).
 CREDENTIAL_PATTERNS: List[Tuple[str, "re.Pattern[str]"]] = [
     ("private-key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")),
     ("github-token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{50,}\b")),
@@ -92,12 +93,34 @@ def _shown(path: str) -> str:
 # -- content scanning -----------------------------------------------------------------
 
 
-def _text_of(data: bytes) -> Optional[str]:
-    """The text to scan, or None for a binary file (one holding a NUL byte). Bytes that are not UTF-8 are
-    replaced, so a Latin-1 file is still read."""
-    if b"\0" in data:
-        return None
-    return data.decode("utf-8", errors="replace")
+# Byte order marks and the encoding each one means. UTF-32 comes first: its little-endian mark starts with UTF-16's.
+_BOMS = ((codecs.BOM_UTF32_LE, "utf-32"), (codecs.BOM_UTF32_BE, "utf-32"),
+         (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16"))
+_CONTROL = re.compile(r"[\x01-\x08\x0e-\x1a\x1c-\x1f]")  # not white space, NUL or the escape of a coloured log
+# What is looked for in a binary file: the credentials with a fixed shape. A quoted value or a short private term
+# turns up in ordinary programs and pictures by chance, and a guard that blocks those is soon switched off.
+_BINARY_PATTERNS = [(name, pattern) for name, pattern in CREDENTIAL_PATTERNS if name != "assignment"]
+
+# A run of one-byte characters as UTF-16 and UTF-32 write them, in either byte order; no token is under 15 long.
+_WIDE_RUNS = [re.compile(pattern % rb"[\t\n\r\x20-\x7e\xa0-\xff]") for pattern in (
+    rb"(?:%s\0){15,}", rb"(?:\0%s){15,}", rb"(?:%s\0\0\0){15,}", rb"(?:\0\0\0%s){15,}")]
+
+
+def _text_of(data: bytes) -> Tuple[str, bool]:
+    """(the text to scan, whether the file is binary). With a NUL, UTF-16 and UTF-32 are known by the mark, or
+    by their NULs when all of it is ASCII or Latin-1. Any other file with a NUL byte is binary, unless the rest of it
+    is plain UTF-8 text. A NUL is read as a space; bytes that are not UTF-8 are replaced, so a Latin-1 file is
+    still read."""
+    if b"\0" not in data:
+        return data.decode("utf-8", errors="replace"), False
+    for mark, encoding in _BOMS:
+        if data.startswith(mark):
+            return data.decode(encoding, errors="replace"), False
+    for half, encoding in ((data[1::2], "utf-16-le"), (data[::2], "utf-16-be")):
+        if not half.strip(b"\0"):
+            return data.decode(encoding, errors="replace").replace("\0", ""), False  # UTF-32 leaves a NUL in each
+    text = data.decode("utf-8", errors="replace")
+    return text.replace("\0", " "), "\ufffd" in text or _CONTROL.search(text) is not None
 
 
 def _hits(text: str, rules: Sequence[Tuple[str, "re.Pattern[str]"]]) -> List[Tuple[str, int]]:
@@ -112,10 +135,14 @@ def _hits(text: str, rules: Sequence[Tuple[str, "re.Pattern[str]"]]) -> List[Tup
     return found
 
 
-def credential_hits(data: bytes) -> List[Tuple[str, int]]:
-    """(rule, line) for each credential shape in `data`; nothing for a binary file."""
-    text = _text_of(data)
-    return [] if text is None else _hits(text, CREDENTIAL_PATTERNS)
+def _hidden_hits(data: bytes) -> List[str]:
+    """The token rules met by a file with NUL bytes when it is read by its bytes, whatever `_text_of` took it for: as
+    UTF-8, and as every run of ASCII or Latin-1 characters that has the NULs of UTF-16 or UTF-32 between them. That
+    finds a token in text with no byte order mark, beside any character, and in a file that mixes encodings."""
+    texts = [data.decode("utf-8", errors="replace")]
+    for wide in _WIDE_RUNS:
+        texts += [run.replace(b"\0", b"").decode("latin-1") for run in wide.findall(data)]
+    return list(dict.fromkeys(name for text in texts for name, _line in _hits(text, _BINARY_PATTERNS)))
 
 
 def _compile(rule: str, source: str, patterns: List[str]) -> Tuple[List[Tuple[str, "re.Pattern[str]"]], List[Finding]]:
@@ -282,16 +309,22 @@ class _Scan:
         except gitutil.GitError as exc:  # cannot look, so cannot vouch
             self._block("git", f"cannot read the staged {shown}: {_shown(self.scrub(_first_line(exc.stderr)))}")
             return
-        text = _text_of(data)
-        if text is None:
-            return
+        text, binary = _text_of(data)
+        hits = [] if binary else _hits(text, self._rules_for(path, data))
+        for rule, number in hits:
+            self._block(rule, f"{shown}:{number}")
+        if b"\0" in data:
+            for rule in _hidden_hits(data):
+                if rule not in {found for found, _number in hits}:
+                    self._block(rule, f"{shown} (a file with NUL bytes, so no line number)")
+
+    def _rules_for(self, path: str, data: bytes) -> List[Tuple[str, "re.Pattern[str]"]]:
         rules = list(CREDENTIAL_PATTERNS)  # credential shapes are looked for in every file, shipped or not
         if not self._as_shipped(path, data):  # the private and deny terms, in all but the template's own bytes
             rules += self.private
             if path != config.BRAIN_JSON:  # brain.json holds the deny list, which would match itself
                 rules += self.deny
-        for rule, number in _hits(text, rules):
-            self._block(rule, f"{shown}:{number}")
+        return rules
 
 
 def _first_line(text: str) -> str:
@@ -515,6 +548,11 @@ class _Lab:
         self.write(rel, text)
         gitutil.git(self.root, "add", "-f", "--", rel)
 
+    def stage_bytes(self, rel: str, data: bytes) -> None:
+        self.write(rel, "")
+        (self.root / rel).write_bytes(data)
+        gitutil.git(self.root, "add", "-f", "--", rel)
+
     def brain_json(self, **privacy) -> None:
         raw = {"name": "self-test", "prefix": "lab", "description": "the hook self-test"}
         if privacy:
@@ -536,6 +574,10 @@ def _credential_case(rule: str) -> Callable[[_Lab], None]:
 
 def _dotenv_case(lab: _Lab) -> None:
     lab.stage("docs/note.md", f"a line\n{_PLANTED_DOTENV}\n")
+
+
+def _encoded_case(encode: Callable[[str], bytes]) -> Callable[[_Lab], None]:
+    return lambda lab: lab.stage_bytes("docs/note.txt", encode(f"a line\n{_PLANTED['github-token']}\n"))
 
 
 def _deny_case(lab: _Lab) -> None:
@@ -578,6 +620,11 @@ def _cases() -> List[Tuple[str, Callable[[_Lab], None]]]:
         ("private-file", lambda lab: lab.stage("brain.local.json", "{}\n")),
         *((rule, _credential_case(rule)) for rule in _PLANTED),
         ("assignment", _dotenv_case),
+        ("github-token", _encoded_case(lambda text: text.encode("utf-16"))),
+        *(("github-token", _encoded_case(lambda text, char=char, encoding=encoding: (char + text).encode(encoding)))
+          for char, encoding in (("\u2019", "utf-16-le"), ("\u2022", "utf-16-be"), ("\u4e2d", "utf-32-le"))),  # no mark
+        ("github-token", _encoded_case(lambda text: text.encode("utf-8") + b"\0")),
+        ("github-token", _encoded_case(lambda text: b"\x89\x01\0" + text.encode("utf-8"))),  # in a binary file
         ("deny-pattern", _deny_case),
         ("private-pattern", _private_case),
         ("large-file", _large_case),
@@ -617,6 +664,7 @@ def self_test() -> List[str]:
                 lab = _seed(base / f"case {index} {rule}")  # the space is deliberate
                 if build is None:
                     lab.stage("docs/note.md", "Plain notes, nothing private.\n")
+                    lab.stage_bytes("docs/picture.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + bytes(range(256)) * 8)
                 else:
                     build(lab)
                 blocking = [f for f in pre_commit(lab.root) if f.severity == BLOCK]
